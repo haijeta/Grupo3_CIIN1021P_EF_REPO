@@ -1,0 +1,61 @@
+CREATE DATABASE DW_Vacunacion_GRT;
+GO
+USE DW_Vacunacion_GRT;
+GO
+
+-- 1. Dimensión Tiempo
+CREATE TABLE Dim_Tiempo (
+    id_tiempo INT PRIMARY KEY, -- Formato YYYYMMDD
+    fecha_completa DATE NOT NULL,
+    anio INT NOT NULL,
+    trimestre VARCHAR(6) NOT NULL,
+    mes INT NOT NULL,
+    nombre_mes VARCHAR(15) NOT NULL,
+    dia_semana VARCHAR(15) NOT NULL
+);
+
+-- 2. Dimensión Establecimiento
+CREATE TABLE Dim_Establecimiento (
+    id_establecimiento INT IDENTITY(1,1) PRIMARY KEY,
+    nombre_establecimiento VARCHAR(150) NOT NULL UNIQUE,
+    tipo_ipress VARCHAR(50) NOT NULL -- Enriquecimiento: Hospital vs Centro/Puesto de Salud
+);
+
+-- 3. Dimensión Vacuna
+CREATE TABLE Dim_Vacuna (
+    id_vacuna INT IDENTITY(1,1) PRIMARY KEY,
+    fabricante VARCHAR(50) NOT NULL,
+    dosis_aplicada VARCHAR(50) NOT NULL,
+    orden_dosis INT NOT NULL, -- Enriquecimiento para ordenar cronológicamente
+    CONSTRAINT UQ_Vacuna UNIQUE (fabricante, dosis_aplicada)
+);
+
+-- 4. Dimensión Paciente (Perfil Demográfico)
+CREATE TABLE Dim_Paciente (
+    id_paciente INT IDENTITY(1,1) PRIMARY KEY,
+    genero VARCHAR(20) NOT NULL,
+    grupo_riesgo VARCHAR(150) NOT NULL,
+    grupo_etario VARCHAR(30) NOT NULL, -- Enriquecimiento por ciclo de vida MINSA
+    CONSTRAINT UQ_Paciente UNIQUE (genero, grupo_riesgo, grupo_etario)
+);
+
+-- 5. Tabla de Hechos
+CREATE TABLE Fact_Vacunacion (
+    id_hecho BIGINT IDENTITY(1,1) PRIMARY KEY,
+    id_tiempo INT NOT NULL FOREIGN KEY REFERENCES Dim_Tiempo(id_tiempo),
+    id_establecimiento INT NOT NULL FOREIGN KEY REFERENCES Dim_Establecimiento(id_establecimiento),
+    id_vacuna INT NOT NULL FOREIGN KEY REFERENCES Dim_Vacuna(id_vacuna),
+    id_paciente INT NOT NULL FOREIGN KEY REFERENCES Dim_Paciente(id_paciente),
+    edad_atencion INT NULL,
+    cantidad_dosis INT NOT NULL DEFAULT 1
+);
+
+-- Índices para acelerar consultas OLAP
+CREATE INDEX IX_Fact_Tiempo ON Fact_Vacunacion(id_tiempo);
+CREATE INDEX IX_Fact_Estab ON Fact_Vacunacion(id_establecimiento);
+CREATE INDEX IX_Fact_Vacuna ON Fact_Vacunacion(id_vacuna);
+CREATE INDEX IX_Fact_Paciente ON Fact_Vacunacion(id_paciente);
+GO
+```[cite: 1]
+
+¿Necesitas adaptarlo a otro motor de base de datos (como MySQL o PostgreSQL) o agregar consultas/inserts de prueba?
