@@ -1,0 +1,365 @@
+/* =====================================================================
+   01_tablas_y_carga.sql
+   Proyecto : DataSalud - Padrón de vacunados COVID-19 (GORE Tacna)
+   Motor    : SQL Server (Express)
+   Requisito: la tabla dbo.Padron_Import ya fue creada con el asistente
+              "Importar archivo plano" (todas las columnas nvarchar(MAX),
+              permitiendo NULL). Contiene 915,197 filas.
+   Orden    : ejecutar ANTES de crear los triggers (02_objetos.sql),
+              para que la carga masiva no llene el log de auditoría.
+   ===================================================================== */
+
+-- 0) Crear la base (solo la primera vez)
+-- CREATE DATABASE DataSalud_Tacna;
+-- GO
+USE DataSalud_Tacna;
+GO
+
+-- 1) Verificaciones previas sobre la tabla importada
+SELECT COUNT(*) AS filas FROM dbo.Padron_Import;
+
+SELECT COUNT(*) AS fechas_no_convertidas
+FROM dbo.Padron_Import
+WHERE fecha_vacunacion IS NOT NULL
+  AND TRY_CONVERT(date, fecha_vacunacion, 103) IS NULL;
+
+SELECT COUNT(*) AS edades_no_numericas
+FROM dbo.Padron_Import
+WHERE anioedad_atencion IS NOT NULL
+  AND TRY_CONVERT(int, anioedad_atencion) IS NULL;
+
+-- Longitudes máximas observadas (justifican los tamaños de columna)
+SELECT
+  MAX(LEN(desc_genero))      AS max_genero,
+  MAX(LEN(dosis_aplicada))   AS max_dosis,
+  MAX(LEN(gruporiesgo))      AS max_grupo,
+  MAX(LEN(establecimiento))  AS max_estab,
+  MAX(LEN(Fabricante_Abrev)) AS max_fabricante
+FROM dbo.Padron_Import;
+GO
+
+-- 2) Tablas del proyecto
+CREATE TABLE dbo.Padron_Vacunados_COVID_al_04_11_24 (
+    id_registro       INT IDENTITY(1,1) PRIMARY KEY,
+    fecha_vacunacion  DATE          NULL,
+    desc_genero       NVARCHAR(15)  NULL,
+    anioedad_atencion INT           NULL,
+    dosis_aplicada    NVARCHAR(50)  NULL,
+    gruporiesgo       NVARCHAR(200) NULL,
+    establecimiento   NVARCHAR(255) NULL,
+    Fabricante_Abrev  NVARCHAR(50)  NULL
+);
+GO
+
+CREATE TABLE dbo.Padron_Temporal (
+    id_temporal       INT IDENTITY(1,1) PRIMARY KEY,
+    fecha_vacunacion  DATE          NULL,
+    desc_genero       NVARCHAR(15)  NULL,
+    anioedad_atencion INT           NULL,
+    dosis_aplicada    NVARCHAR(50)  NULL,
+    gruporiesgo       NVARCHAR(200) NULL,
+    establecimiento   NVARCHAR(255) NULL,
+    Fabricante_Abrev  NVARCHAR(50)  NULL
+);
+GO
+
+CREATE TABLE dbo.Log_Auditoria_Padron (
+    id_log           INT IDENTITY(1,1) PRIMARY KEY,
+    id_registro      INT           NULL,
+    tipo_operacion   NVARCHAR(10)  NOT NULL,
+    campo_modificado NVARCHAR(100) NULL,
+    valor_anterior   NVARCHAR(MAX) NULL,
+    valor_nuevo      NVARCHAR(MAX) NULL,
+    usuario_sql      NVARCHAR(128) NULL,
+    fecha_hora       DATETIME2     NOT NULL DEFAULT SYSDATETIME()
+);
+GO
+
+CREATE TABLE dbo.Log_Proceso (
+    id_log      INT IDENTITY(1,1) PRIMARY KEY,
+    proceso     NVARCHAR(100)  NOT NULL,
+    fecha_hora  DATETIME2      NOT NULL DEFAULT SYSDATETIME(),
+    estado      NVARCHAR(20)   NOT NULL,   -- OK / ERROR / BLOQUEADO
+    filas       INT            NULL,
+    mensaje     NVARCHAR(4000) NULL,
+    usuario_sql NVARCHAR(128)  NOT NULL DEFAULT SUSER_SNAME()
+);
+GO
+
+-- 3) Carga: texto -> tipos definitivos (fecha dd/mm/aaaa = formato 103)
+INSERT INTO dbo.Padron_Vacunados_COVID_al_04_11_24
+ (fecha_vacunacion, desc_genero, anioedad_atencion, dosis_aplicada,
+  gruporiesgo, establecimiento, Fabricante_Abrev)
+SELECT TRY_CONVERT(date, fecha_vacunacion, 103), desc_genero,
+       TRY_CONVERT(int, anioedad_atencion),
+       dosis_aplicada, gruporiesgo, establecimiento, Fabricante_Abrev
+FROM dbo.Padron_Import;
+GO
+
+-- 4) Comprobación: debe dar 915197
+SELECT COUNT(*) AS cargados FROM dbo.Padron_Vacunados_COVID_al_04_11_24;
+
+
+/* =====================================================================
+   02_objetos.sql
+   Función, procedimientos almacenados y triggers (sección 1.2)
+   Ejecutar DESPUÉS de 01_tablas_y_carga.sql
+   ===================================================================== */
+USE DataSalud_Tacna;
+GO
+
+/* ---------------------------------------------------------------------
+   FUNCIÓN: fn_ClasificarGrupoEtario
+   Propósito : devuelve el grupo etario de una edad.
+   Parámetro : @edad INT
+   Excepciones: no lanza errores; edad nula o fuera de 0-120 devuelve
+                'No especificado'.
+   --------------------------------------------------------------------- */
+CREATE OR ALTER FUNCTION dbo.fn_ClasificarGrupoEtario (@edad INT)
+RETURNS NVARCHAR(20) AS
+BEGIN
+  RETURN CASE WHEN @edad IS NULL OR @edad<0 OR @edad>120 THEN N'No especificado'
+    WHEN @edad<=11 THEN N'Niño' WHEN @edad<=17 THEN N'Adolescente'
+    WHEN @edad<=29 THEN N'Joven' WHEN @edad<=59 THEN N'Adulto' ELSE N'Adulto mayor' END;
+END;
+GO
+
+/* ---------------------------------------------------------------------
+   PROCEDIMIENTO: SP_ValidarPadron
+   Propósito : cuenta registros con problemas de calidad y registra
+               el resultado en Log_Proceso.
+   Parámetros: ninguno.
+   Excepciones: TRY/CATCH; registra el error en Log_Proceso y lo relanza.
+   --------------------------------------------------------------------- */
+CREATE OR ALTER PROCEDURE dbo.SP_ValidarPadron AS
+BEGIN
+  SET NOCOUNT ON;
+  BEGIN TRY
+    DECLARE @t INT,@se INT,@ei INT,@sg INT,@fi INT;
+    SELECT @t=COUNT(*) FROM dbo.Padron_Vacunados_COVID_al_04_11_24;
+    SELECT @se=COUNT(*) FROM dbo.Padron_Vacunados_COVID_al_04_11_24 WHERE anioedad_atencion IS NULL;
+    SELECT @ei=COUNT(*) FROM dbo.Padron_Vacunados_COVID_al_04_11_24 WHERE anioedad_atencion<0 OR anioedad_atencion>120;
+    SELECT @sg=COUNT(*) FROM dbo.Padron_Vacunados_COVID_al_04_11_24 WHERE gruporiesgo IS NULL OR LTRIM(RTRIM(gruporiesgo))='';
+    SELECT @fi=COUNT(*) FROM dbo.Padron_Vacunados_COVID_al_04_11_24 WHERE fecha_vacunacion IS NULL OR fecha_vacunacion>CAST(GETDATE() AS DATE);
+    INSERT INTO dbo.Log_Proceso(proceso,estado,filas,mensaje) VALUES('SP_ValidarPadron','OK',@t,
+      CONCAT('sin_edad=',@se,'; edad_invalida=',@ei,'; sin_grupo=',@sg,'; fecha_invalida=',@fi));
+    SELECT @t AS TotalRegistros,@se AS SinEdad,@ei AS EdadesInvalidas,@sg AS SinGrupoRiesgo,@fi AS FechasInvalidas;
+  END TRY
+  BEGIN CATCH
+    INSERT INTO dbo.Log_Proceso(proceso,estado,mensaje) VALUES('SP_ValidarPadron','ERROR',ERROR_MESSAGE());
+    THROW;
+  END CATCH
+END;
+GO
+
+/* ---------------------------------------------------------------------
+   PROCEDIMIENTO: SP_InsertarPadronTemporal
+   Propósito : recibe un registro (aunque traiga nulos) en Padron_Temporal.
+   Parámetros: 7 campos del padrón, todos opcionales.
+   Excepciones: BEGIN TRAN / COMMIT; ROLLBACK en el CATCH y registro del
+                error en Log_Proceso.
+   --------------------------------------------------------------------- */
+CREATE OR ALTER PROCEDURE dbo.SP_InsertarPadronTemporal
+  @fecha_vacunacion DATE=NULL,@desc_genero NVARCHAR(15)=NULL,@anioedad_atencion INT=NULL,
+  @dosis_aplicada NVARCHAR(50)=NULL,@gruporiesgo NVARCHAR(200)=NULL,
+  @establecimiento NVARCHAR(255)=NULL,@Fabricante_Abrev NVARCHAR(50)=NULL
+AS
+BEGIN
+  SET NOCOUNT ON;
+  BEGIN TRY
+    BEGIN TRAN;
+      INSERT INTO dbo.Padron_Temporal(fecha_vacunacion,desc_genero,anioedad_atencion,dosis_aplicada,gruporiesgo,establecimiento,Fabricante_Abrev)
+      VALUES(@fecha_vacunacion,@desc_genero,@anioedad_atencion,@dosis_aplicada,@gruporiesgo,@establecimiento,@Fabricante_Abrev);
+      INSERT INTO dbo.Log_Proceso(proceso,estado,filas,mensaje) VALUES('SP_InsertarPadronTemporal','OK',1,'Registro ingresado en temporal');
+    COMMIT TRAN;
+    SELECT SCOPE_IDENTITY() AS id_temporal,'Registro ingresado correctamente' AS resultado;
+  END TRY
+  BEGIN CATCH
+    IF @@TRANCOUNT>0 ROLLBACK TRAN;
+    INSERT INTO dbo.Log_Proceso(proceso,estado,mensaje) VALUES('SP_InsertarPadronTemporal','ERROR',ERROR_MESSAGE());
+    THROW;
+  END CATCH
+END;
+GO
+
+/* ---------------------------------------------------------------------
+   PROCEDIMIENTO: SP_CargarPadronValido
+   Propósito : pasa a la tabla final solo los registros válidos
+               (fecha no nula y no futura, edad entre 0 y 120).
+   Parámetros: ninguno.
+   Excepciones: si no hay transacción externa abre BEGIN TRAN; si ya hay
+                una usa SAVE TRAN (SAVEPOINT) sp_cargar_valido. En el CATCH
+                revierte hasta el savepoint o toda la transacción.
+   --------------------------------------------------------------------- */
+CREATE OR ALTER PROCEDURE dbo.SP_CargarPadronValido AS
+BEGIN
+  SET NOCOUNT ON;
+  DECLARE @inicio BIT=0,@n INT=0;
+  BEGIN TRY
+    IF @@TRANCOUNT=0 BEGIN BEGIN TRAN; SET @inicio=1; END
+    ELSE SAVE TRAN sp_cargar_valido;
+    SELECT * INTO #validos FROM dbo.Padron_Temporal
+      WHERE fecha_vacunacion IS NOT NULL AND fecha_vacunacion<=CAST(GETDATE() AS DATE)
+        AND anioedad_atencion BETWEEN 0 AND 120;
+    INSERT INTO dbo.Padron_Vacunados_COVID_al_04_11_24(fecha_vacunacion,desc_genero,anioedad_atencion,dosis_aplicada,gruporiesgo,establecimiento,Fabricante_Abrev)
+      SELECT fecha_vacunacion,desc_genero,anioedad_atencion,dosis_aplicada,gruporiesgo,establecimiento,Fabricante_Abrev FROM #validos;
+    SET @n=@@ROWCOUNT;
+    DELETE t FROM dbo.Padron_Temporal t INNER JOIN #validos v ON v.id_temporal=t.id_temporal;
+    INSERT INTO dbo.Log_Proceso(proceso,estado,filas,mensaje) VALUES('SP_CargarPadronValido','OK',@n,'Registros válidos cargados');
+    IF @inicio=1 COMMIT TRAN;
+    SELECT @n AS registros_cargados;
+  END TRY
+  BEGIN CATCH
+    IF XACT_STATE()<>0 BEGIN IF @inicio=1 ROLLBACK TRAN ELSE ROLLBACK TRAN sp_cargar_valido; END
+    INSERT INTO dbo.Log_Proceso(proceso,estado,mensaje) VALUES('SP_CargarPadronValido','ERROR',ERROR_MESSAGE());
+    THROW;
+  END CATCH
+END;
+GO
+
+/* ---------------------------------------------------------------------
+   TRIGGERS DE AUDITORÍA (INSERT / UPDATE / DELETE)
+   Registran id, operación, campo, valor anterior, valor nuevo, usuario
+   y fecha en Log_Auditoria_Padron. Una fila por campo.
+   --------------------------------------------------------------------- */
+CREATE OR ALTER TRIGGER dbo.TR_Auditoria_Insert ON dbo.Padron_Vacunados_COVID_al_04_11_24 AFTER INSERT AS
+BEGIN
+  SET NOCOUNT ON;
+  INSERT INTO dbo.Log_Auditoria_Padron(id_registro,tipo_operacion,campo_modificado,valor_anterior,valor_nuevo,usuario_sql)
+  SELECT I.id_registro,'INSERT',V.campo,NULL,V.valor_nuevo,SUSER_SNAME() FROM inserted I
+  CROSS APPLY (VALUES('fecha_vacunacion',CONVERT(NVARCHAR(MAX),I.fecha_vacunacion,23)),('desc_genero',CONVERT(NVARCHAR(MAX),I.desc_genero)),
+   ('anioedad_atencion',CONVERT(NVARCHAR(MAX),I.anioedad_atencion)),('dosis_aplicada',CONVERT(NVARCHAR(MAX),I.dosis_aplicada)),
+   ('gruporiesgo',CONVERT(NVARCHAR(MAX),I.gruporiesgo)),('establecimiento',CONVERT(NVARCHAR(MAX),I.establecimiento)),
+   ('Fabricante_Abrev',CONVERT(NVARCHAR(MAX),I.Fabricante_Abrev))) V(campo,valor_nuevo);
+END;
+GO
+
+CREATE OR ALTER TRIGGER dbo.TR_Auditoria_Update ON dbo.Padron_Vacunados_COVID_al_04_11_24 AFTER UPDATE AS
+BEGIN
+  SET NOCOUNT ON;
+  INSERT INTO dbo.Log_Auditoria_Padron(id_registro,tipo_operacion,campo_modificado,valor_anterior,valor_nuevo,usuario_sql)
+  SELECT I.id_registro,'UPDATE',V.campo,V.valor_anterior,V.valor_nuevo,SUSER_SNAME()
+  FROM inserted I INNER JOIN deleted D ON I.id_registro=D.id_registro
+  CROSS APPLY (VALUES
+   ('fecha_vacunacion',CONVERT(NVARCHAR(MAX),D.fecha_vacunacion,23),CONVERT(NVARCHAR(MAX),I.fecha_vacunacion,23)),
+   ('desc_genero',CONVERT(NVARCHAR(MAX),D.desc_genero),CONVERT(NVARCHAR(MAX),I.desc_genero)),
+   ('anioedad_atencion',CONVERT(NVARCHAR(MAX),D.anioedad_atencion),CONVERT(NVARCHAR(MAX),I.anioedad_atencion)),
+   ('dosis_aplicada',CONVERT(NVARCHAR(MAX),D.dosis_aplicada),CONVERT(NVARCHAR(MAX),I.dosis_aplicada)),
+   ('gruporiesgo',CONVERT(NVARCHAR(MAX),D.gruporiesgo),CONVERT(NVARCHAR(MAX),I.gruporiesgo)),
+   ('establecimiento',CONVERT(NVARCHAR(MAX),D.establecimiento),CONVERT(NVARCHAR(MAX),I.establecimiento)),
+   ('Fabricante_Abrev',CONVERT(NVARCHAR(MAX),D.Fabricante_Abrev),CONVERT(NVARCHAR(MAX),I.Fabricante_Abrev))
+  ) V(campo,valor_anterior,valor_nuevo)
+  WHERE V.valor_anterior<>V.valor_nuevo OR (V.valor_anterior IS NULL AND V.valor_nuevo IS NOT NULL)
+     OR (V.valor_anterior IS NOT NULL AND V.valor_nuevo IS NULL);
+END;
+GO
+
+CREATE OR ALTER TRIGGER dbo.TR_Auditoria_Delete ON dbo.Padron_Vacunados_COVID_al_04_11_24 AFTER DELETE AS
+BEGIN
+  SET NOCOUNT ON;
+  INSERT INTO dbo.Log_Auditoria_Padron(id_registro,tipo_operacion,campo_modificado,valor_anterior,valor_nuevo,usuario_sql)
+  SELECT D.id_registro,'DELETE',V.campo,V.valor_anterior,NULL,SUSER_SNAME() FROM deleted D
+  CROSS APPLY (VALUES('fecha_vacunacion',CONVERT(NVARCHAR(MAX),D.fecha_vacunacion,23)),('desc_genero',CONVERT(NVARCHAR(MAX),D.desc_genero)),
+   ('anioedad_atencion',CONVERT(NVARCHAR(MAX),D.anioedad_atencion)),('dosis_aplicada',CONVERT(NVARCHAR(MAX),D.dosis_aplicada)),
+   ('gruporiesgo',CONVERT(NVARCHAR(MAX),D.gruporiesgo)),('establecimiento',CONVERT(NVARCHAR(MAX),D.establecimiento)),
+   ('Fabricante_Abrev',CONVERT(NVARCHAR(MAX),D.Fabricante_Abrev))) V(campo,valor_anterior);
+END;
+GO
+
+/* ---------------------------------------------------------------------
+   TRIGGER DE INTEGRIDAD: TR_Integridad_Padron
+   Propósito : bloquea edades fuera de 0-120 y fechas de vacunación futuras.
+   Comportamiento: ROLLBACK de la operación, registro 'BLOQUEADO' en
+                   Log_Proceso (se escribe DESPUÉS del rollback para que
+                   no se pierda) y error 50001.
+   --------------------------------------------------------------------- */
+CREATE OR ALTER TRIGGER dbo.TR_Integridad_Padron
+ON dbo.Padron_Vacunados_COVID_al_04_11_24
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n INT;
+
+    SELECT @n = COUNT(*)
+    FROM inserted
+    WHERE anioedad_atencion < 0
+       OR anioedad_atencion > 120
+       OR fecha_vacunacion > CAST(GETDATE() AS DATE);
+
+    IF @n > 0
+    BEGIN
+        ROLLBACK TRAN;
+
+        INSERT INTO dbo.Log_Proceso (proceso, estado, filas, mensaje)
+        VALUES ('TR_Integridad_Padron', 'BLOQUEADO', @n,
+                'Edad fuera de 0-120 o fecha futura');
+
+        THROW 50001, 'Registro rechazado: edad fuera de 0-120 o fecha de vacunacion futura.', 1;
+    END
+END;
+
+
+/* =====================================================================
+   03_pruebas.sql
+   Pruebas de los objetos de la sección 1.2.
+   IMPORTANTE: ejecutar cada bloque POR SEPARADO (selecciónalo con el
+   mouse y pulsa Ejecutar) y capturar el resultado de cada uno.
+   ===================================================================== */
+USE DataSalud_Tacna;
+GO
+
+-- 0) Lista de objetos creados (esperado: 1 función, 3 SP, 4 triggers)
+SELECT name, type_desc FROM sys.objects
+WHERE type IN ('P','TR','FN') ORDER BY type_desc, name;
+
+-- A) Insert válido en la tabla temporal
+EXEC dbo.SP_InsertarPadronTemporal '2024-05-10','FEMENINO',35,'1a dosis','ADULTO','C.S. PRUEBA','PFIZER';
+
+-- B) Insert inválido en la temporal (edad 200): la temporal lo acepta
+EXEC dbo.SP_InsertarPadronTemporal '2024-05-10','MASCULINO',200,'1a dosis','ADULTO','C.S. PRUEBA','PFIZER';
+
+-- C) Carga de válidos: debe pasar solo el de edad 35 (registros_cargados = 1)
+EXEC dbo.SP_CargarPadronValido;
+SELECT * FROM dbo.Padron_Temporal;   -- debe quedar solo el de edad 200
+
+-- D) Trigger de integridad: DEBE FALLAR con el error 50001
+INSERT INTO dbo.Padron_Vacunados_COVID_al_04_11_24
+ (fecha_vacunacion,desc_genero,anioedad_atencion,dosis_aplicada,gruporiesgo,establecimiento,Fabricante_Abrev)
+VALUES ('2024-05-10','FEMENINO',150,'1a dosis','ADULTO','C.S. PRUEBA','PFIZER');
+
+-- E) UPDATE y DELETE sobre el último registro (el de prueba): disparan la auditoría
+UPDATE dbo.Padron_Vacunados_COVID_al_04_11_24 SET anioedad_atencion=36
+WHERE id_registro=(SELECT MAX(id_registro) FROM dbo.Padron_Vacunados_COVID_al_04_11_24);
+
+DELETE FROM dbo.Padron_Vacunados_COVID_al_04_11_24
+WHERE id_registro=(SELECT MAX(id_registro) FROM dbo.Padron_Vacunados_COVID_al_04_11_24);
+
+-- F) Función: casos de todos los rangos
+SELECT TOP 5 anioedad_atencion, dbo.fn_ClasificarGrupoEtario(anioedad_atencion) AS grupo
+FROM dbo.Padron_Vacunados_COVID_al_04_11_24;
+
+SELECT v.edad, dbo.fn_ClasificarGrupoEtario(v.edad) AS grupo
+FROM (VALUES (5),(15),(25),(45),(70),(150),(NULL)) v(edad);
+
+-- G) Evidencia del log
+SELECT TOP 20 * FROM dbo.Log_Auditoria_Padron ORDER BY id_log DESC;
+SELECT * FROM dbo.Log_Proceso ORDER BY id_log DESC;
+
+-- H) Validación general (recorre toda la tabla; anotar el tiempo de ejecución)
+EXEC dbo.SP_ValidarPadron;
+
+-- I) Prueba del SAVEPOINT: con transacción externa el SP usa SAVE TRAN.
+--    El ROLLBACK externo deshace la carga: en_tabla_final debe ser 915197.
+EXEC dbo.SP_InsertarPadronTemporal '2024-06-01','FEMENINO',40,'2a dosis','ADULTO','C.S. PRUEBA','PFIZER';
+
+BEGIN TRAN;
+EXEC dbo.SP_CargarPadronValido;
+ROLLBACK TRAN;
+
+SELECT COUNT(*) AS en_tabla_final FROM dbo.Padron_Vacunados_COVID_al_04_11_24;
+
+-- J) Error controlado del CATCH: establecimiento de 400 caracteres (límite 255)
+EXEC dbo.SP_InsertarPadronTemporal '2024-05-10','FEMENINO',35,'1a dosis','ADULTO',
+     REPLICATE('X',400),'PFIZER';
+SELECT * FROM dbo.Log_Proceso ORDER BY id_log DESC;
