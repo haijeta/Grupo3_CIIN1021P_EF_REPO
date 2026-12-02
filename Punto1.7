@@ -1,0 +1,27 @@
+Link para Google colab https://colab.research.google.com/drive/1VTRfcqUzPGjBpClH1Laa6MRn4pohN0om?usp=sharing
+
+
+use Vacunados_Covid19_Tacna
+go
+
+select top 10 * from Padron_Vacunados_COVID_al_04_11_24;
+
+
+SET STATISTICS TIME ON;
+SET STATISTICS IO ON;
+
+SELECT TOP 15
+    establecimiento,
+    COUNT(*) AS total_aplicaciones,
+    CAST(AVG(CAST(anioedad_atencion AS FLOAT)) AS DECIMAL(10, 2)) AS edad_promedio,
+    MIN(TRY_CAST(anioedad_atencion AS INT)) AS edad_min,
+    MAX(TRY_CAST(anioedad_atencion AS INT)) AS edad_max
+FROM Padron_Vacunados_COVID_al_04_11_24 -- Reemplaza por el nombre exacto de tu tabla
+WHERE establecimiento IS NOT NULL
+  AND TRY_CAST(anioedad_atencion AS INT) IS NOT NULL
+GROUP BY establecimiento
+ORDER BY total_aplicaciones DESC;
+
+SET STATISTICS TIME OFF;
+SET STATISTICS IO OFF;
+
