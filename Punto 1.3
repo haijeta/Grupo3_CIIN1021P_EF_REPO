@@ -1,0 +1,383 @@
+USE Vacunados_Covid19_Tacna;
+GO
+
+--Nota roles ya creados
+-- 1. Crear rol Administrador
+CREATE ROLE rol_Administrador;
+GO
+
+-- 2. Crear rol Analista de datos
+CREATE ROLE rol_Analista_Datos;
+GO
+
+-- 3. Crear rol Auditor
+CREATE ROLE rol_Auditor;
+GO
+
+--Nota para abajo por ejecutar 
+/* Asignar roles  */
+--Administrador
+
+USE Vacunados_Covid19_Tacna;
+GO
+
+/* =========================================
+   TABLA: Padron_Vacunados_COVID_al_04_11_24
+   ========================================= */
+
+-- Administrador: todos los permisos
+GRANT SELECT, INSERT, UPDATE, DELETE
+ON dbo.Padron_Vacunados_COVID_al_04_11_24
+TO rol_Administrador;
+GO
+
+-- Analista: solamente lectura
+GRANT SELECT
+ON dbo.Padron_Vacunados_COVID_al_04_11_24
+TO rol_Analista_Datos;
+GO
+
+-- Auditor: solamente lectura
+GRANT SELECT
+ON dbo.Padron_Vacunados_COVID_al_04_11_24
+TO rol_Auditor;
+GO
+
+
+/* =========================================
+   TABLA: Log_Auditoria_Padron
+   ========================================= */
+
+-- Administrador: todos los permisos
+GRANT SELECT, INSERT, UPDATE, DELETE
+ON dbo.Log_Auditoria_Padron
+TO rol_Administrador;
+GO
+
+-- Auditor: solamente lectura
+GRANT SELECT
+ON dbo.Log_Auditoria_Padron
+TO rol_Auditor;
+GO
+
+-- Analista: sin permisos sobre Log_Auditoria_Padron
+
+
+/*crear Login */
+
+-- Inicio de sesión del administrador
+CREATE LOGIN MiguelUser WITH PASSWORD = '12345';
+create user Miguel for login MiguelUser;
+GO
+
+-- Inicio de sesión del analista
+CREATE LOGIN PedroUser WITH PASSWORD = '12345';
+create user Pedro for login PedroUser;
+GO
+
+-- Inicio de sesión del auditor
+CREATE LOGIN LuisUser WITH PASSWORD = '12345';
+create user Luis for login LuisUser;
+GO
+
+/*Dar roles  */
+
+-- Miguel: Administrador
+ALTER ROLE rol_Administrador
+ADD MEMBER Miguel;
+GO
+
+-- Pedro: Analista de datos
+ALTER ROLE rol_Analista_Datos
+ADD MEMBER Pedro;
+GO
+
+-- Luis: Auditor
+ALTER ROLE rol_Auditor
+ADD MEMBER Luis;
+GO
+
+
+use Vacunados_Covid19_Tacna;
+go
+
+-- crear respaldo full
+BACKUP DATABASE Vacunados_Covid19_Tacna
+TO DISK = 'C:\Backups\Vacunados_FULL.bak'
+WITH
+    INIT,
+    NAME = 'Respaldo completo Vacunados',
+    CHECKSUM,
+    STATS = 10;
+GO
+
+-- Verificar respaldo Full
+
+RESTORE VERIFYONLY
+FROM DISK = 'C:\Backups\Vacunados_FULL.bak'
+WITH CHECKSUM;
+GO
+
+--Mensaje
+--The backup set on file 1 is valid.
+--Hora de finalización: 2026-11-16T18:47:53.7611037-05:00
+
+
+--Crear respaldo differential
+BACKUP DATABASE Vacunados_Covid19_Tacna
+TO DISK = 'C:\Backups\Vacunados_DIFF.bak'
+WITH
+    DIFFERENTIAL,
+    INIT,
+    NAME = 'Respaldo diferencial Vacunados',
+    CHECKSUM,
+    STATS = 10;
+GO
+
+/* 
+26 percent processed.
+35 percent processed.
+44 percent processed.
+61 percent processed.
+88 percent processed.
+97 percent processed.
+100 percent processed.
+Processed 104 pages for database 'Vacunados_Covid19_Tacna', file 'Vacunados_Covid19_Tacna' on file 1.
+Processed 2 pages for database 'Vacunados_Covid19_Tacna', file 'Vacunados_Covid19_Tacna_log' on file 1.
+BACKUP DATABASE WITH DIFFERENTIAL successfully processed 106 pages in 0.012 seconds (68.684 MB/sec).
+
+Hora de finalización: 2026-11-16T18:50:16.1027925-05:00
+*/
+
+-- Verificar el respaldo diferencial
+
+RESTORE VERIFYONLY
+FROM DISK = 'C:\Backups\Vacunados_DIFF.bak'
+WITH CHECKSUM;
+GO
+
+--Identificar los archivos internos del respaldo
+
+RESTORE FILELISTONLY
+FROM DISK = 'C:\Backups\Vacunados_FULL.bak';
+GO
+
+-- Restaurar el respaldo full en una base de pueba
+
+RESTORE DATABASE Vacunados_Covid19_Tacna_Prueba
+FROM DISK = 'C:\Backups\Vacunados_FULL.bak'
+WITH
+    MOVE 'Vacunados_Covid19_Tacna'
+    TO 'C:\Backups\Vacunados_Prueba.mdf',
+
+    MOVE 'Vacunados_Covid19_Tacna_log'
+    TO 'C:\Backups\Vacunados_Prueba_log.ldf',
+
+    NORECOVERY,
+    STATS = 10;
+GO
+
+-- Restaurar el respaldo Differential
+RESTORE DATABASE Vacunados_Covid19_Tacna_Prueba
+FROM DISK = 'C:\Backups\Vacunados_DIFF.bak'
+WITH
+    RECOVERY,
+    STATS = 10;
+GO
+
+--Comprobar que la base restaurad funciona
+
+USE Vacunados_Covid19_Tacna_Prueba;
+GO
+
+SELECT
+    DB_NAME() AS BaseDeDatosActual,
+    COUNT(*) AS TotalRegistros
+FROM dbo.Padron_Vacunados_COVID_al_04_11_24;
+GO
+
+
+
+USE Vacunados_Covid19_Tacna;
+GO
+
+SELECT
+    fecha_vacunacion,
+    COUNT(*) AS TotalVacunaciones
+FROM dbo.Padron_Vacunados_COVID_al_04_11_24
+WHERE fecha_vacunacion BETWEEN '2024-01-01' AND '2024-12-31'
+GROUP BY fecha_vacunacion
+ORDER BY fecha_vacunacion;
+GO
+
+
+USE Vacunados_Covid19_Tacna;
+GO
+
+SELECT
+    R.name AS Rol,
+    U.name AS Usuario
+FROM sys.database_role_members RM
+INNER JOIN sys.database_principals R
+    ON RM.role_principal_id = R.principal_id
+INNER JOIN sys.database_principals U
+    ON RM.member_principal_id = U.principal_id
+WHERE R.name IN (
+    'rol_Administrador',
+    'rol_Analista_Datos',
+    'rol_Auditor'
+)
+ORDER BY R.name;
+GO
+
+-- paso 2
+
+USE Vacunados_Covid19_Tacna;
+GO
+
+SELECT
+    DP.name AS Rol,
+    P.permission_name AS Permiso,
+    P.state_desc AS Estado
+FROM sys.database_permissions P
+INNER JOIN sys.database_principals DP
+    ON P.grantee_principal_id = DP.principal_id
+WHERE DP.name IN (
+    'rol_Administrador',
+    'rol_Analista_Datos',
+    'rol_Auditor'
+)
+AND P.major_id = OBJECT_ID(
+    'dbo.Padron_Vacunados_COVID_al_04_11_24'
+)
+ORDER BY DP.name, P.permission_name;
+GO
+
+
+-- punto 3: análisis del plan de ejecución y optimización del rendimiento mediante índices.
+
+-- Paso 1. Revisar las columnas de nuestra tabla
+
+USE Vacunados_Covid19_Tacna;
+GO
+
+SELECT
+    COLUMN_NAME,
+    DATA_TYPE,
+    CHARACTER_MAXIMUM_LENGTH
+FROM INFORMATION_SCHEMA.COLUMNS
+WHERE TABLE_NAME = 'Padron_Vacunados_COVID_al_04_11_24'
+ORDER BY ORDINAL_POSITION;
+GO
+
+-- Paso 2. Elegir una consulta crítica
+
+USE Vacunados_Covid19_Tacna;
+GO
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+GO
+
+SELECT
+    fecha_vacunacion,
+    COUNT(*) AS TotalVacunaciones
+FROM dbo.Padron_Vacunados_COVID_al_04_11_24
+WHERE fecha_vacunacion BETWEEN '2024-01-01' AND '2024-12-31'
+GROUP BY fecha_vacunacion
+ORDER BY fecha_vacunacion;
+GO
+
+SET STATISTICS IO OFF;
+SET STATISTICS TIME OFF;
+GO
+
+/* 
+SQL Server parse and compile time: 
+   CPU time = 979 ms, elapsed time = 979 ms.
+
+(268 filas afectadas)
+Table 'Worktable'. Scan count 0, logical reads 0, physical reads 0, page server reads 0, read-ahead reads 0, page server read-ahead reads 0, lob logical reads 0, lob physical reads 0, lob page server reads 0, lob read-ahead reads 0, lob page server read-ahead reads 0.
+Table 'Workfile'. Scan count 0, logical reads 0, physical reads 0, page server reads 0, read-ahead reads 0, page server read-ahead reads 0, lob logical reads 0, lob physical reads 0, lob page server reads 0, lob read-ahead reads 0, lob page server read-ahead reads 0.
+Table 'Padron_Vacunados_COVID_al_04_11_24'. Scan count 13, logical reads 20651, physical reads 1, page server reads 0, read-ahead reads 16487, page server read-ahead reads 0, lob logical reads 0, lob physical reads 0, lob page server reads 0, lob read-ahead reads 0, lob page server read-ahead reads 0.
+
+ SQL Server Execution Times:
+   CPU time = 93 ms,  elapsed time = 94 ms.
+SQL Server parse and compile time: 
+   CPU time = 0 ms, elapsed time = 0 ms.
+
+ SQL Server Execution Times:
+   CPU time = 0 ms,  elapsed time = 0 ms.
+*/
+
+USE Vacunados_Covid19_Tacna;
+GO
+
+SELECT
+    i.name AS NombreIndice,
+    c.name AS Columna,
+    i.type_desc AS TipoIndice
+FROM sys.indexes i
+INNER JOIN sys.index_columns ic
+    ON i.object_id = ic.object_id
+    AND i.index_id = ic.index_id
+INNER JOIN sys.columns c
+    ON ic.object_id = c.object_id
+    AND ic.column_id = c.column_id
+WHERE i.object_id = OBJECT_ID(
+    'dbo.Padron_Vacunados_COVID_al_04_11_24'
+)
+AND c.name = 'fecha_vacunacion';
+GO
+
+-- Indice
+
+USE Vacunados_Covid19_Tacna;
+GO
+
+CREATE NONCLUSTERED INDEX IX_Vacunados_Fecha
+ON dbo.Padron_Vacunados_COVID_al_04_11_24
+(fecha_vacunacion);
+GO
+
+--Paso 6. Ejecutar nuevamente la consulta
+
+USE Vacunados_Covid19_Tacna;
+GO
+
+SET STATISTICS IO ON;
+SET STATISTICS TIME ON;
+GO
+
+SELECT
+    fecha_vacunacion,
+    COUNT(*) AS TotalVacunaciones
+FROM dbo.Padron_Vacunados_COVID_al_04_11_24
+WHERE fecha_vacunacion BETWEEN '2024-01-01' AND '2024-12-31'
+GROUP BY fecha_vacunacion
+ORDER BY fecha_vacunacion;
+GO
+
+SET STATISTICS IO OFF;
+SET STATISTICS TIME OFF;
+GO
+
+/*
+SQL Server parse and compile time: 
+   CPU time = 7 ms, elapsed time = 7 ms.
+
+(268 filas afectadas)
+Table 'Padron_Vacunados_COVID_al_04_11_24'. Scan count 1, logical reads 20, physical reads 1, page server reads 0, read-ahead reads 17, page server read-ahead reads 0, lob logical reads 0, lob physical reads 0, lob page server reads 0, lob read-ahead reads 0, lob page server read-ahead reads 0.
+
+ SQL Server Execution Times:
+   CPU time = 0 ms,  elapsed time = 1 ms.
+SQL Server parse and compile time: 
+   CPU time = 0 ms, elapsed time = 0 ms.
+
+ SQL Server Execution Times:
+   CPU time = 0 ms,  elapsed time = 0 ms.
+*/
+
+
+
+
